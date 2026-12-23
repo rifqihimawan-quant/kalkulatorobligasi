@@ -2587,7 +2587,7 @@ def main():
     st.markdown(
         '<div class="ko-head"><div class="ko-mark"></div><div>'
         '<p class="ko-title">Kalkulator Obligasi</p>'
-        '<p class="ko-sub">Simulasi beli, jual, switching, dan kredit · versi 2.5.5</p>'
+        '<p class="ko-sub">Simulasi Beli, Jual, Switching, dan Kredit · versi 2.5.5</p>'
         "</div></div>",
         unsafe_allow_html=True,
     )
