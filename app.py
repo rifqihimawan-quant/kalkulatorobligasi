@@ -1206,7 +1206,7 @@ def render_beli_export(r, *, code, market, txn_serial, settle_serial, nominal, p
     # ---- title band (full width) ----
     ax.text(ML, top - 0.02, sim_title, fontsize=17, color=INK, weight="bold",
             family=SANS, ha="left", va="top")
-    ax.text(W - MR, top - 0.10, "Kalkulator Obligasi",
+    ax.text(W - MR, top - 0.10, "KALKULATOR OBLIGASI 2.5.5",
             fontsize=9.5, color=MUTED, family=SANS, ha="right", va="top")
     ax.plot([ML, W - MR], [top - title_h + 0.06, top - title_h + 0.06],
             color=INK, lw=1.6)
