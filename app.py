@@ -2202,19 +2202,19 @@ def tab_beli():
     with left:
         st.markdown('<div class="ko-cap">Data produk</div>', unsafe_allow_html=True)
         code = st.selectbox("Kode obligasi", PRODUCT_CODES,
-                            index=PRODUCT_CODES.index("FR0110"), key="b_code")
+                            index=PRODUCT_CODES.index("FR0113"), key="b_code")
         meta = product_meta(code)
         show_meta(meta)
         market = st.selectbox("Jenis transaksi", ["Pasar Sekunder", "Pasar Perdana"], key="b_market")
-        txn = st.date_input("Tanggal transaksi", dt.date.today() - dt.timedelta(days=2),
+        txn = st.date_input("Tanggal transaksi", dt.date.today(),
                             min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="b_txn",
                             help="Tanggal order nasabah. Hanya ditampilkan pada gambar.")
-        settle = st.date_input("Tanggal setelmen", dt.date.today(),
+        settle = st.date_input("Tanggal setelmen", dt.date.today() + dt.timedelta(days=2),
                                min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="b_settle",
                                help="Tanggal setelmen inilah yang dipakai untuk menghitung "
                                     "kupon berjalan, YTM, dan seluruh proyeksi.")
-        nominal = parse_number(money_input("Nilai nominal", "200.000.000", "b_nominal", cur_hint="Rp"))
-        price_in = st.number_input("Harga nasabah beli (%)", value=100.61, step=0.05,
+        nominal = parse_number(money_input("Nilai nominal", "100.000.000", "b_nominal", cur_hint="Rp"))
+        price_in = st.number_input("Harga nasabah beli (%)", value=100.00, step=0.05,
                                    format="%.4f", key="b_price")
 
     try:
@@ -2587,7 +2587,7 @@ def main():
     st.markdown(
         '<div class="ko-head"><div class="ko-mark"></div><div>'
         '<p class="ko-title">Kalkulator Obligasi</p>'
-        '<p class="ko-sub">Simulasi beli, jual, switching, dan kredit · versi 2.5.0</p>'
+        '<p class="ko-sub">Simulasi beli, jual, switching, dan kredit · versi 2.5.5</p>'
         "</div></div>",
         unsafe_allow_html=True,
     )
