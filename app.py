@@ -1206,7 +1206,7 @@ def render_beli_export(r, *, code, market, txn_serial, settle_serial, nominal, p
     # ---- title band (full width) ----
     ax.text(ML, top - 0.02, sim_title, fontsize=17, color=INK, weight="bold",
             family=SANS, ha="left", va="top")
-    ax.text(W - MR, top - 0.10, "KALKULATOR OBLIGASI 2.5.5",
+    ax.text(W - MR, top - 0.10, "Kalkulator Obligasi",
             fontsize=9.5, color=MUTED, family=SANS, ha="right", va="top")
     ax.plot([ML, W - MR], [top - title_h + 0.06, top - title_h + 0.06],
             color=INK, lw=1.6)
@@ -2581,19 +2581,19 @@ def tab_kredit():
 
 
 def main():
-    st.set_page_config(page_title="Kalkulator Obligasi", page_icon="🧮",
+    st.set_page_config(page_title="KALKULATOR OBLIGASI 2.5.5", page_icon="🧮",
                        layout="wide", initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
     st.markdown(
         '<div class="ko-head"><div class="ko-mark"></div><div>'
         '<p class="ko-title">Kalkulator Obligasi</p>'
-        '<p class="ko-sub">Simulasi Beli, Jual, Switching, dan Kredit · versi 2.5.5</p>'
+        '<p class="ko-sub">Simulasi Beli, Jual, Switching, dan Kredit</p>'
         "</div></div>",
         unsafe_allow_html=True,
     )
 
     beli, jual, switching, kredit = st.tabs(
-        ["Simulasi Beli", "Simulasi Jual", "Simulasi Switching", "Simulasi Kredit"])
+        ["Simulasi Beli", "Simulasi Jual", "Simulasi Switching", "Simulasi Kredit B2B"])
     with beli:
         tab_beli()
     with jual:
