@@ -13,10 +13,12 @@ Run locally:  streamlit run app.py
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import io
 import json
 import math
+import urllib.request
 from dataclasses import dataclass
 
 import streamlit as st
@@ -2443,6 +2445,131 @@ def tab_switching():
 
 
 # ===========================================================================
+# DAFTAR HARGA — live price list from the "TABEL OBLIGASI" Google Sheet tab.
+# The sheet must be shared as "Anyone with the link: Viewer". Display only:
+# nothing here changes the simulations.
+# ===========================================================================
+SHEET_ID = "1WdrDuqS-KY8iK70jsx-K7sMgHe8jH1fwZX_2Y4G7NNs"
+SHEET_GID = "853561345"
+SHEET_URL = (f"https://docs.google.com/spreadsheets/d/{SHEET_ID}"
+             f"/export?format=csv&gid={SHEET_GID}")
+STALE_DAYS = 7
+PRICE_GROUPS = ["FR", "INDOIS", "INDON", "ORI", "PBS", "SR", "ST", "SBR"]
+
+
+def _sheet_date(text):
+    try:
+        return dt.datetime.strptime(text.strip(), "%d %b %Y").date()
+    except ValueError:
+        return None
+
+
+def parse_price_csv(text):
+    rows, started = [], False
+    for row_ in csv.reader(io.StringIO(text)):
+        cells = [c.strip() for c in row_]
+        if cells and cells[0] == "Product Name":
+            started = True
+            continue
+        if not started or len(cells) < 8 or cells[1] not in ("IDR", "USD"):
+            continue  # title rows, footnote and disclaimer
+        code, cur, mat, cpn, buy, sell, ytm, upd = cells[:8]
+        if code.startswith("USD"):
+            cur = "USD"  # the sheet formula labels USDFR0003 as IDR
+        rows.append({
+            "code": code, "currency": cur,
+            "group": next((g for g in PRICE_GROUPS if code.startswith(g)), "Lainnya"),
+            "maturity": _sheet_date(mat), "coupon": parse_number(cpn),
+            "buy": parse_number(buy), "sell": parse_number(sell),
+            "ytm": parse_number(ytm), "updated": _sheet_date(upd),
+        })
+    if not rows:
+        raise ValueError("Tabel harga tidak ditemukan. Pastikan sheet dibagikan "
+                         "sebagai 'Siapa saja yang memiliki link: Pelihat'.")
+    return rows
+
+
+@st.cache_data(ttl=600, show_spinner="Mengambil harga terbaru…")
+def load_prices():
+    with urllib.request.urlopen(SHEET_URL, timeout=10) as resp:
+        return parse_price_csv(resp.read().decode("utf-8-sig"))
+
+
+def price_status(item, today):
+    if item["maturity"] and item["maturity"] < today:
+        return "Jatuh tempo"
+    if item["updated"] is None or (today - item["updated"]).days > STALE_DAYS:
+        return "⚠️ Harga lama"
+    return "Terkini"
+
+
+def tab_harga():
+    st.markdown('<div class="ko-cap">Indikasi harga obligasi</div>', unsafe_allow_html=True)
+    if st.button("Muat ulang harga", key="h_reload"):
+        load_prices.clear()
+    try:
+        data = load_prices()
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user
+        st.error(f"Harga belum bisa dimuat: {exc}")
+        return
+
+    a, b, c = st.columns([3, 4, 3])
+    with a:
+        query = st.text_input("Cari kode", key="h_query", placeholder="mis. FR0110")
+    with b:
+        present = [g for g in PRICE_GROUPS + ["Lainnya"] if any(r["group"] == g for r in data)]
+        groups = st.multiselect("Jenis obligasi", present, key="h_groups",
+                                placeholder="Semua jenis")
+    with c:
+        currency = st.selectbox("Mata uang", ["Semua", "IDR", "USD"], key="h_cur")
+    show_matured = st.checkbox("Tampilkan yang sudah jatuh tempo", key="h_matured")
+
+    today = dt.date.today()
+    shown = []
+    for r in data:
+        status = price_status(r, today)
+        if ((query.strip().upper() in r["code"].upper())
+                and (not groups or r["group"] in groups)
+                and currency in ("Semua", r["currency"])
+                and (show_matured or status != "Jatuh tempo")):
+            shown.append((r, status))
+
+    if not shown:
+        st.info("Tidak ada obligasi yang cocok. Ubah pencarian atau filter.")
+        return
+
+    updates = [r["updated"] for r in data if r["updated"]]
+    latest = f"{max(updates):%d-%b-%Y}" if updates else "—"
+    old = sum(status == "⚠️ Harga lama" for _, status in shown)
+    st.caption(f"{len(shown)} obligasi · pembaruan terakhir {latest}"
+               + (f" · {old} berharga lama, cek ulang sebelum dipakai" if old else ""))
+
+    def column(key):
+        return [r[key] for r, _ in shown]
+
+    num_col = st.column_config.NumberColumn
+    date_col = st.column_config.DateColumn
+    st.dataframe(
+        {"Produk": column("code"), "Mata uang": column("currency"),
+         "Jatuh tempo": column("maturity"), "Kupon (% p.a.)": column("coupon"),
+         "Harga beli (%)": column("buy"), "Harga jual (%)": column("sell"),
+         "YTM (%)": column("ytm"), "Diperbarui": column("updated"),
+         "Status": [status for _, status in shown]},
+        column_config={
+            "Jatuh tempo": date_col(format="DD MMM YYYY"),
+            "Diperbarui": date_col(format="DD MMM YYYY"),
+            "Kupon (% p.a.)": num_col(format="%.3f"),
+            "Harga beli (%)": num_col(format="%.2f"),
+            "Harga jual (%)": num_col(format="%.2f"),
+            "YTM (%)": num_col(format="%.2f"),
+        },
+        hide_index=True, height=560, **FULL_WIDTH,
+    )
+    st.caption("Harga bersifat indikatif dan dapat berubah sesuai kondisi pasar. "
+               "Harga beli = harga saat nasabah membeli.")
+
+
+# ===========================================================================
 # Entry point
 # ===========================================================================
 def tab_kredit():
@@ -2592,8 +2719,8 @@ def main():
         unsafe_allow_html=True,
     )
 
-    beli, jual, switching, kredit = st.tabs(
-        ["Simulasi Beli", "Simulasi Jual", "Simulasi Switching", "Simulasi Kredit B2B"])
+    beli, jual, switching, kredit, harga = st.tabs(
+        ["Simulasi Beli", "Simulasi Jual", "Simulasi Switching", "Simulasi Kredit B2B", "Daftar Harga"])
     with beli:
         tab_beli()
     with jual:
@@ -2602,6 +2729,8 @@ def main():
         tab_switching()
     with kredit:
         tab_kredit()
+    with harga:
+        tab_harga()
 
     with st.expander("Disclaimer"):
         for text in DISCLAIMER:
