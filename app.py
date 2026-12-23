@@ -2192,4 +2192,681 @@ def export_section(png_factory, sim_label, seri, state_key):
         data=jpg,
         file_name=export_filename(sim_label, seri),
         mime="image/jpeg",
-        **FULL_WID
+        **FULL_WIDTH,
+    )
+
+
+# ===========================================================================
+# Tabs
+# ===========================================================================
+def tab_beli():
+    left, right = st.columns([5, 6], gap="large")
+
+    with left:
+        st.markdown('<div class="ko-cap">Data produk</div>', unsafe_allow_html=True)
+        code = st.selectbox("Kode obligasi", PRODUCT_CODES,
+                            index=PRODUCT_CODES.index("FR0113"), key="b_code")
+        meta = product_meta(code)
+        show_meta(meta)
+        market = st.selectbox("Jenis transaksi", ["Pasar Sekunder", "Pasar Perdana"], key="b_market")
+        txn = st.date_input("Tanggal transaksi", dt.date.today(),
+                            min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="b_txn",
+                            help="Tanggal order nasabah. Hanya ditampilkan pada gambar.")
+        settle = st.date_input("Tanggal setelmen", dt.date.today() + dt.timedelta(days=2),
+                               min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="b_settle",
+                               help="Tanggal setelmen inilah yang dipakai untuk menghitung "
+                                    "kupon berjalan, YTM, dan seluruh proyeksi.")
+        nominal = parse_number(money_input("Nilai nominal", "100.000.000", "b_nominal", cur_hint="Rp"))
+        price_in = st.number_input("Harga nasabah beli (%)", value=100.00, step=0.05,
+                                   format="%.4f", key="b_price")
+
+    try:
+        r = simulate_beli(code, market, to_serial(settle), nominal,
+                          None if price_in is None else price_in / 100)
+    except SimError as exc:
+        with right:
+            st.info(str(exc))
+        return
+
+    cur = r["meta"].currency
+    with left:
+        card("Rincian pembelian", [
+            ("Tanggal kupon terakhir", "N/A" if r["is_perdana"] else fmt_date(r["last_coupon"])),
+            ("Tanggal kupon berikutnya", fmt_date(r["next_coupon"])),
+            ("Hari kupon berjalan", f"{num(r['accrued_days'])} hari"),
+            ("Kupon berjalan", money(r["accrued_interest"], cur)),
+            ("Imbal hasil hingga JT (gross)", pct(r["ytm"], 4)),
+            ("Jumlah indikatif dibayar", money(r["amount_paid"], cur), None, False, True),
+        ])
+
+    with right:
+        st.markdown('<div class="ko-cap">Proyeksi pendapatan (nett)</div>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        with a:
+            big("Total keuntungan", money(r["cumulative_nominal"], cur),
+                f"{pct(r['cumulative_percent'])} kumulatif atas modal",
+                tone_of(r["cumulative_nominal"]))
+        with b:
+            big("Pengembalian hingga JT", money(r["proceeds_at_maturity"], cur),
+                f"{num(r['periods'])} periode · {num(r['months'])} bulan")
+        card(None, [
+            ("Kupon diterima hingga JT", money(r["coupon_to_maturity"], cur)),
+            ("Nominal diterima saat JT", money(r["received_at_maturity"], cur)),
+            ("Pengembalian pokok", money(r["principal_back"], cur), None, True),
+            ("Kupon saat JT (gross)", money(r["final_coupon_gross"], cur), None, True),
+            ("Capital gain / loss", money(r["capital_gain"], cur), tone_of(r["capital_gain"]), True),
+            ("Total pajak", money(r["total_tax"], cur), None, True),
+            ("Pajak kupon", money(r["last_coupon_tax"], cur), None, True),
+            ("Pajak capital gain", money(r["capital_gain_tax"], cur), None, True),
+        ])
+
+    # ---- schedule (full width, not collapsed) ----
+    show_schedule(r["schedule"], cur, "Jadwal kupon")
+
+    # ---- export section, at the bottom ----
+    st.divider()
+    st.markdown('<div class="ko-cap">Gambar untuk dibagikan</div>', unsafe_allow_html=True)
+    export_section(
+        lambda: render_beli_export(
+            r, code=code, market=market,
+            txn_serial=to_serial(txn), settle_serial=to_serial(settle),
+            nominal=nominal, price_pct=price_in, sim_title="SIMULASI BELI"),
+        "SIMULASI BELI", code, "b_export")
+
+
+def tab_jual():
+    left, right = st.columns([5, 6], gap="large")
+
+    with left:
+        st.markdown('<div class="ko-cap">Saat nasabah beli</div>', unsafe_allow_html=True)
+        code = st.selectbox("Kode obligasi", PRODUCT_CODES,
+                            index=PRODUCT_CODES.index("FR0110"), key="j_code")
+        meta = product_meta(code)
+        show_meta(meta)
+        buy_settle = st.date_input("Tanggal setelmen beli", dt.date.today() - dt.timedelta(days=365),
+                                   min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="j_bs")
+        nominal = parse_number(money_input("Nilai nominal", "200.000.000", "j_nominal"))
+        buy_price = st.number_input("Harga nasabah beli (%)", value=100.61, step=0.05,
+                                    format="%.4f", key="j_bp")
+        st.markdown('<div class="ko-cap">Saat nasabah jual</div>', unsafe_allow_html=True)
+        sell_settle = st.date_input("Tanggal setelmen jual", dt.date.today(),
+                                    min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="j_ss")
+        sell_price = st.number_input("Harga nasabah jual (%)", value=99.00, step=0.05,
+                                     format="%.4f", key="j_sp")
+
+    try:
+        r = simulate_jual(code, to_serial(buy_settle), nominal, buy_price / 100,
+                          to_serial(sell_settle), sell_price / 100)
+    except SimError as exc:
+        with right:
+            st.info(str(exc))
+        return
+
+    cur = r["meta"].currency
+    with left:
+        card("Rincian penjualan", [
+            ("Hari kupon berjalan", f"{num(r['sell_accrued_days'])} hari"),
+            ("Kupon berjalan (gross)", money(r["sell_accrued"], cur)),
+            ("Capital gain / loss (gross)", money(r["capital_gain"], cur), tone_of(r["capital_gain"])),
+            ("Jumlah indikatif diterima (nett)", money(r["net_proceeds"], cur), None, False, True),
+        ])
+
+    with right:
+        st.markdown('<div class="ko-cap">Jika dijual sebelum jatuh tempo</div>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        with a:
+            big("Total keuntungan", money(r["gain_if_sold"], cur),
+                f"{pct(r['pct_if_sold'])} · {num(r['months_if_sold'])} bulan",
+                tone_of(r["gain_if_sold"]))
+        with b:
+            big("Pengembalian diterima", money(r["proceeds_if_sold"], cur),
+                f"imbal hasil {pct(r['ytm_sell'], 4)}")
+
+        st.markdown('<div class="ko-cap">Jika ditahan hingga jatuh tempo</div>', unsafe_allow_html=True)
+        c, d = st.columns(2)
+        with c:
+            big("Total keuntungan", money(r["gain_if_held"], cur),
+                f"{pct(r['pct_if_held'])} · {num(r['months_if_held'])} bulan",
+                tone_of(r["gain_if_held"]))
+        with d:
+            big("Pengembalian diterima", money(r["proceeds_if_held"], cur),
+                f"imbal hasil {pct(r['ytm_hold'], 4)}")
+
+        card(None, [
+            ("Jumlah indikatif dibayar saat beli", money(r["amount_paid"], cur)),
+            ("Total kupon telah diterima", money(r["coupon_to_sale"], cur)),
+            ("Total pajak saat jual", money(r["total_tax"], cur)),
+        ])
+
+    show_schedule(r["schedule"], cur, "Jadwal kupon hingga penjualan")
+
+    st.divider()
+    st.markdown('<div class="ko-cap">Gambar untuk dibagikan</div>', unsafe_allow_html=True)
+    export_section(
+        lambda: render_jual_export(
+            r, code=code,
+            buy_txn=to_serial(buy_settle) - 2, buy_settle=to_serial(buy_settle),
+            nominal=nominal, buy_price=buy_price,
+            sell_txn=to_serial(sell_settle) - 2, sell_settle=to_serial(sell_settle),
+            sell_price=sell_price, sim_title="SIMULASI JUAL"),
+        "SIMULASI JUAL", code, "j_export")
+
+
+def tab_switching():
+    left, right = st.columns([5, 6], gap="large")
+
+    with left:
+        st.markdown('<div class="ko-cap">Produk 1 — beli</div>', unsafe_allow_html=True)
+        code1 = st.selectbox("Kode obligasi Produk 1", PRODUCT_CODES,
+                             index=PRODUCT_CODES.index("FR0110"), key="s_c1")
+        show_meta(product_meta(code1))
+        bs1 = st.date_input("Setelmen beli Produk 1", dt.date.today() - dt.timedelta(days=365),
+                            min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="s_bs1")
+        nom1 = parse_number(money_input("Nilai nominal Produk 1", "200.000.000", "s_n1"))
+        bp1 = st.number_input("Harga beli Produk 1 (%)", value=100.61, step=0.05, format="%.4f", key="s_bp1")
+        st.markdown('<div class="ko-cap">Produk 1 — jual</div>', unsafe_allow_html=True)
+        ss1 = st.date_input("Setelmen jual Produk 1", dt.date.today(),
+                            min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="s_ss1")
+        sp1 = st.number_input("Harga jual Produk 1 (%)", value=99.00, step=0.05, format="%.4f", key="s_sp1")
+
+        st.markdown('<div class="ko-cap">Produk 2 — beli</div>', unsafe_allow_html=True)
+        code2 = st.selectbox("Kode obligasi Produk 2", PRODUCT_CODES,
+                             index=PRODUCT_CODES.index("FR0100"), key="s_c2")
+        meta2 = product_meta(code2)
+        show_meta(meta2)
+        s2 = st.date_input("Setelmen Produk 2", dt.date.today(),
+                           min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="s_s2")
+        m2 = st.date_input("Jatuh tempo dipakai untuk Produk 2", to_date(meta2.maturity),
+                           min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="s_m2",
+                           help="Boleh disamakan dengan jatuh tempo Produk 1 agar kedua pilihan "
+                                "dibandingkan dalam rentang waktu yang sama.")
+        nom2 = parse_number(money_input("Nilai nominal Produk 2", "200.000.000", "s_n2"))
+        p2 = st.number_input("Harga beli Produk 2 (%)", value=99.50, step=0.05, format="%.4f", key="s_p2")
+
+    try:
+        r = simulate_switching(code1, to_serial(bs1), nom1, bp1 / 100, to_serial(ss1), sp1 / 100,
+                               code2, to_serial(s2), to_serial(m2), nom2, p2 / 100)
+    except SimError as exc:
+        with right:
+            st.info(str(exc))
+        return
+
+    cur1 = r["p1"]["meta"].currency
+    cur2 = r["meta2"].currency
+
+    with right:
+        if r["currency_mismatch"]:
+            st.error(
+                f"Produk 1 ({cur1}) dan Produk 2 ({cur2}) berbeda mata uang. Simulasi switching "
+                "hanya berlaku untuk dua produk dengan mata uang yang sama — angka di bawah tidak "
+                "dapat dipakai. Ganti salah satu produk."
+            )
+        st.markdown('<div class="ko-cap">Perbandingan dua pilihan</div>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        with a:
+            st.caption("Produk 1 ditahan hingga JT")
+            big("Total keuntungan", money(r["p1"]["gain_if_held"], cur1),
+                f"{pct(r['p1']['pct_if_held'])} · {num(r['p1']['months_if_held'])} bulan",
+                tone_of(r["p1"]["gain_if_held"]))
+            row("Pengembalian diterima", money(r["p1"]["proceeds_if_held"], cur1))
+        with b:
+            st.caption("Dialihkan ke Produk 2")
+            big("Total keuntungan", money(r["gain_switch"], cur1),
+                f"{pct(r['pct_switch'])} · {num(r['months_switched'])} bulan",
+                tone_of(r["gain_switch"]))
+            row("Pengembalian diterima", money(r["total_return_switch"], cur1))
+
+        card("Rincian peralihan", [
+            ("Modal awal (harga bersih Produk 1)", money(r["capital"], cur1)),
+            ("Hasil jual Produk 1 (nett)", money(r["proceeds_sell1"], cur1)),
+            ("Untung / rugi jual Produk 1", money(r["gain_sell1"], cur1), tone_of(r["gain_sell1"]), True),
+            ("Kupon s.d. jual Produk 1", money(r["coupon_until_sale1"], cur1), None, True),
+            ("Jumlah dibayar untuk Produk 2", money(r["paid2"], cur2)),
+            ("Kupon berjalan Produk 2", money(r["accrued2"], cur2), None, True),
+            ("Imbal hasil Produk 2 hingga JT", pct(r["ytm2"], 4), None, True),
+            ("Kupon Produk 2 s.d. JT", money(r["coupon_to_horizon2"], cur2), None, True),
+            ("Perlu top up sebesar" if r["top_up"] < 0 else "Kelebihan dikreditkan sebesar",
+             money(abs(r["top_up"]), cur1), None, False, True),
+        ])
+
+    show_schedule(r["schedule2"], cur2, "Jadwal kupon Produk 2")
+
+    st.divider()
+    st.markdown('<div class="ko-cap">Gambar untuk dibagikan</div>', unsafe_allow_html=True)
+    if r["currency_mismatch"]:
+        st.caption("Gambar tidak dibuat karena kedua produk berbeda mata uang.")
+    else:
+        export_section(
+            lambda: render_switching_export(
+                r, code1=code1, bs1=to_serial(bs1), ss1=to_serial(ss1),
+                nom1=nom1, bp1=bp1, sp1=sp1,
+                code2=code2, s2=to_serial(s2), m2=to_serial(m2),
+                nom2=nom2, p2=p2, sim_title="SIMULASI SWITCHING"),
+            "SIMULASI SWITCHING", f"{code1}-{code2}", "s_export")
+
+
+# ===========================================================================
+# DAFTAR HARGA — live price list from the "TABEL OBLIGASI" Google Sheet tab.
+# The sheet must be shared as "Anyone with the link: Viewer". Display only:
+# nothing here changes the simulations.
+# ===========================================================================
+SHEET_ID = "1WdrDuqS-KY8iK70jsx-K7sMgHe8jH1fwZX_2Y4G7NNs"
+SHEET_GID = "853561345"
+SHEET_URL = (f"https://docs.google.com/spreadsheets/d/{SHEET_ID}"
+             f"/export?format=csv&gid={SHEET_GID}")
+STALE_DAYS = 7
+PRICE_GROUPS = ["FR", "INDOIS", "INDON", "ORI", "PBS", "SR", "ST", "SBR"]
+
+
+def _sheet_date(text):
+    try:
+        return dt.datetime.strptime(text.strip(), "%d %b %Y").date()
+    except ValueError:
+        return None
+
+
+def parse_price_csv(text):
+    rows, started = [], False
+    for row_ in csv.reader(io.StringIO(text)):
+        cells = [c.strip() for c in row_]
+        if cells and cells[0] == "Product Name":
+            started = True
+            continue
+        if not started or len(cells) < 8 or cells[1] not in ("IDR", "USD"):
+            continue  # title rows, footnote and disclaimer
+        code, cur, mat, cpn, buy, sell, ytm, upd = cells[:8]
+        if code.startswith("USD"):
+            cur = "USD"  # the sheet formula labels USDFR0003 as IDR
+        rows.append({
+            "code": code, "currency": cur,
+            "group": next((g for g in PRICE_GROUPS if code.startswith(g)), "Lainnya"),
+            "maturity": _sheet_date(mat), "coupon": parse_number(cpn),
+            "buy": parse_number(buy), "sell": parse_number(sell),
+            "ytm": parse_number(ytm), "updated": _sheet_date(upd),
+        })
+    if not rows:
+        raise ValueError("Tabel harga tidak ditemukan. Pastikan sheet dibagikan "
+                         "sebagai 'Siapa saja yang memiliki link: Pelihat'.")
+    return rows
+
+
+@st.cache_data(ttl=600, show_spinner="Mengambil harga terbaru…")
+def load_prices():
+    with urllib.request.urlopen(SHEET_URL, timeout=10) as resp:
+        return parse_price_csv(resp.read().decode("utf-8-sig"))
+
+
+def price_status(item, today):
+    if item["maturity"] and item["maturity"] < today:
+        return "Jatuh tempo"
+    if item["updated"] is None or (today - item["updated"]).days > STALE_DAYS:
+        return "⚠️ Harga lama"
+    return "Terkini"
+
+
+# ---------------------------------------------------------------------------
+# PDF export of the price list: A4 layout following the "TABEL OBLIGASI" print.
+# Uses matplotlib, so no extra package is needed.
+# ---------------------------------------------------------------------------
+PDF_COLS = ["Product Name", "Currency", "Maturity Date", "Coupon Rate\n(% p.a.)",
+            "Buy Price (%)", "Sell Price (%)", "Yield to\nMaturity", "Last Updated",
+            "Time to Mature\n(yr)"]
+PDF_X = [50, 150, 192, 242, 292, 342, 392, 442, 492, 545]  # column edges (pt)
+PDF_NOTE = [
+    "Harga saat transaksi dapat berubah dari indikasi di tabel sesuai kondisi pasar.",
+    "Untuk harga ter-update, hubungi Personal Banker/Relationship Manager anda maupun "
+    "akses langsung melalui aplikasi Welma@myBCA",
+]
+PDF_DISCLAIMER = (
+    "DISCLAIMER: This report is for information only, and is not intended as an offer or "
+    "solicitation with respect to the purchase or sale of any commodities, securities, or "
+    "currencies. We deem that the information contained in this report has been taken from "
+    "sources which we deem reliable. However, we do not guarantee their accuracy, and any "
+    "such information may be incomplete or condensed. None of PT. Bank Central Asia Tbk "
+    "(\"BCA\"), and/or its affiliated companies, and/or their respective employees and/or "
+    "agents makes any representation or warranty (express or implied) or accepts any "
+    "responsibility or liability as to, or in relation to, the accuracy or completeness of "
+    "the information and opinions contained in this report or as to any information "
+    "contained in this report or any other such information or opinions remaining unchanged "
+    "after the issue thereof. BCA, or any of its related companies or any individuals "
+    "connected with BCA or BCA group accepts no liability for any direct, special, indirect, "
+    "consequential, incidental damages or any other loss or damages of any kind arising from "
+    "any use of the information herein (including any error, omission or misstatement "
+    "herein, negligent or otherwise) or further communication thereof, even if the BCA or "
+    "any other person has been advised of the possibility thereof. Opinion expressed is the "
+    "analysts' current personal views as of the date appearing on this material only, and "
+    "subject to change without notice.")
+
+
+def jakarta_today():
+    """Streamlit Cloud runs on UTC; the desk works in WIB (UTC+7)."""
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).date()
+
+
+def _pdf_day(d):
+    return f"{d.day:02d} {_MON_EN[d.month - 1]} {d.year}" if d else "-"
+
+
+def _pdf_num(v, decimals):
+    return "-" if v is None else f"{v:.{decimals}f}"
+
+
+@st.cache_data(show_spinner="Menyiapkan PDF…", max_entries=20)
+def render_price_pdf(rows, today):
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    W, H, RH, BOTTOM = 595, 842, 10.3, 792
+    buf = io.BytesIO()
+    with matplotlib.rc_context({"pdf.use14corefonts": True,
+                                "font.family": "sans-serif",
+                                "font.sans-serif": ["Helvetica"]}):
+        with PdfPages(buf) as pdf:
+            def new_page():
+                fig = plt.figure(figsize=(W / 72, H / 72))
+                ax = fig.add_axes([0, 0, 1, 1])
+                ax.set_xlim(0, W)
+                ax.set_ylim(H, 0)  # y runs downwards
+                ax.axis("off")
+                return fig, ax
+
+            def save(fig):
+                pdf.savefig(fig)
+                plt.close(fig)
+
+            def box(ax, x0, x1, y, h, text="", fill="white", size=6.3,
+                    bold=False, align="center", italic=False):
+                ax.add_patch(plt.Rectangle((x0, y), x1 - x0, h, facecolor=fill,
+                                           edgecolor="black", lw=0.5))
+                tx = x0 + 2 if align == "left" else (x0 + x1) / 2
+                ax.text(tx, y + h / 2, text, fontsize=size, ha=align,
+                        va="center_baseline", weight="bold" if bold else "normal",
+                        style="italic" if italic else "normal", parse_math=False)
+
+            fig, ax = new_page()
+            left, right = PDF_X[0], PDF_X[-1]
+            box(ax, left, right, 53, 17, "INDIKASI HARGA OBLIGASI", "#fff2cc", 9, True)
+            title_date = f"{today.day:02d}-{_MON_EN[today.month - 1]}-{today.year}"
+            box(ax, left, right, 70, 12, title_date, "#fff2cc", 7.5, True)
+            for i, head in enumerate(PDF_COLS):
+                box(ax, PDF_X[i], PDF_X[i + 1], 82, 17, head, size=6, bold=True)
+            y = 99
+
+            for r in rows:
+                if y + RH > BOTTOM:
+                    save(fig)
+                    fig, ax = new_page()
+                    y = 53
+                years = ((r["maturity"] - today).days / 365) if r["maturity"] else None
+                values = [r["code"], r["currency"], _pdf_day(r["maturity"]),
+                          _pdf_num(r["coupon"], 3), _pdf_num(r["buy"], 2),
+                          _pdf_num(r["sell"], 2), _pdf_num(r["ytm"], 2),
+                          _pdf_day(r["updated"]), _pdf_num(years, 2)]
+                for i, value in enumerate(values):
+                    box(ax, PDF_X[i], PDF_X[i + 1], y, RH, value,
+                        align="left" if i == 0 else "center")
+                y += RH
+
+            lines = textwrap.wrap(PDF_DISCLAIMER, 182)
+            note_h, disc_h = 19, len(lines) * 7 + 12
+            if y + note_h + disc_h > BOTTOM:
+                save(fig)
+                fig, ax = new_page()
+                y = 53
+            box(ax, left, right, y, note_h, "\n".join(PDF_NOTE), "#ffff00", 6,
+                italic=True)
+            y += note_h
+            box(ax, left, right, y, disc_h, fill="#f3f3f3")
+            for n, line in enumerate(lines):
+                ax.text(left + 3, y + 10 + n * 7, line, fontsize=5.8, parse_math=False)
+            save(fig)
+    return buf.getvalue()
+
+
+def tab_harga():
+    st.markdown('<div class="ko-cap">Indikasi harga obligasi</div>', unsafe_allow_html=True)
+    if st.button("Muat ulang harga", key="h_reload"):
+        load_prices.clear()
+    try:
+        data = load_prices()
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user
+        st.error(f"Harga belum bisa dimuat: {exc}")
+        return
+
+    a, b, c = st.columns([3, 4, 3])
+    with a:
+        query = st.text_input("Cari kode", key="h_query", placeholder="mis. FR0110")
+    with b:
+        present = [g for g in PRICE_GROUPS + ["Lainnya"] if any(r["group"] == g for r in data)]
+        groups = st.multiselect("Jenis obligasi", present, key="h_groups",
+                                placeholder="Semua jenis")
+    with c:
+        currency = st.selectbox("Mata uang", ["Semua", "IDR", "USD"], key="h_cur")
+    show_matured = st.checkbox("Tampilkan yang sudah jatuh tempo", key="h_matured")
+
+    today = dt.date.today()
+    shown = []
+    for r in data:
+        status = price_status(r, today)
+        if ((query.strip().upper() in r["code"].upper())
+                and (not groups or r["group"] in groups)
+                and currency in ("Semua", r["currency"])
+                and (show_matured or status != "Jatuh tempo")):
+            shown.append((r, status))
+
+    if not shown:
+        st.info("Tidak ada obligasi yang cocok. Ubah pencarian atau filter.")
+        return
+
+    updates = [r["updated"] for r in data if r["updated"]]
+    latest = f"{max(updates):%d-%b-%Y}" if updates else "—"
+    old = sum(status == "⚠️ Harga lama" for _, status in shown)
+    st.caption(f"{len(shown)} obligasi · pembaruan terakhir {latest}"
+               + (f" · {old} berharga lama, cek ulang sebelum dipakai" if old else ""))
+
+    pdf_date = jakarta_today()
+    try:
+        pdf_bytes = render_price_pdf([r for r, _ in shown], pdf_date)
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user
+        st.warning(f"PDF tidak dapat dibuat: {exc}")
+    else:
+        st.download_button(
+            "Unduh daftar harga (PDF)", data=pdf_bytes,
+            file_name=f"Harga Indikasi Obligasi_{pdf_date:%Y%m%d}.pdf",
+            mime="application/pdf", key="h_pdf", type="primary", **FULL_WIDTH,
+        )
+
+    def column(key):
+        return [r[key] for r, _ in shown]
+
+    num_col = st.column_config.NumberColumn
+    date_col = st.column_config.DateColumn
+    st.dataframe(
+        {"Produk": column("code"), "Mata uang": column("currency"),
+         "Jatuh tempo": column("maturity"), "Kupon (% p.a.)": column("coupon"),
+         "Harga beli (%)": column("buy"), "Harga jual (%)": column("sell"),
+         "YTM (%)": column("ytm"), "Diperbarui": column("updated"),
+         "Status": [status for _, status in shown]},
+        column_config={
+            "Jatuh tempo": date_col(format="DD MMM YYYY"),
+            "Diperbarui": date_col(format="DD MMM YYYY"),
+            "Kupon (% p.a.)": num_col(format="%.3f"),
+            "Harga beli (%)": num_col(format="%.2f"),
+            "Harga jual (%)": num_col(format="%.2f"),
+            "YTM (%)": num_col(format="%.2f"),
+        },
+        hide_index=True, height=560, **FULL_WIDTH,
+    )
+    st.caption("Harga bersifat indikatif dan dapat berubah sesuai kondisi pasar. "
+               "Harga beli = harga saat nasabah membeli.")
+
+
+# ===========================================================================
+# Entry point
+# ===========================================================================
+def tab_kredit():
+    left, right = st.columns([5, 6], gap="large")
+
+    with left:
+        st.markdown('<div class="ko-cap">Parameter kredit</div>', unsafe_allow_html=True)
+        # Every field starts blank ("N/A") so nothing is pre-assumed; the RM
+        # fills what applies and results appear once the essentials are in.
+        code = st.selectbox("Nama produk (agunan)", PRODUCT_CODES,
+                            index=None, placeholder="Pilih obligasi…", key="k_code")
+        meta = product_meta(code) if code else None
+        if meta:
+            show_meta(meta)
+
+        nominal = parse_number(st.text_input(
+            "Nominal investasi", value="", placeholder="N/A", key="k_nominal"))
+        if nominal:
+            st.caption(("= Rp " if (meta is None or meta.currency == "IDR") else "= $ ")
+                       + f"{nominal:,.0f}".replace(",", "."))
+
+        # LTV auto-fills from the bond's tier the first time a bond is chosen;
+        # RM may override. Left blank until a bond is selected.
+        if meta:
+            auto_ltv = default_ltv(meta)
+            years = max(0.0, (meta.maturity - to_serial(dt.date.today())) / 365.25)
+            if st.session_state.get("_k_last_code") != code:
+                st.session_state["k_ltv"] = auto_ltv * 100
+                st.session_state["_k_last_code"] = code
+            st.caption(f"LTV otomatis **{auto_ltv * 100:.0f}%** "
+                       f"({meta.currency}, sisa tenor ±{years:.1f} tahun). Ubah bila perlu.")
+        ltv_pct = st.number_input("Loan to Value / LTV (%)", min_value=0.0, max_value=100.0,
+                                  value=None, step=1.0, format="%.1f",
+                                  placeholder="N/A", key="k_ltv")
+
+        loan_rate = st.number_input("Suku bunga kredit (% p.a)", min_value=0.0, max_value=100.0,
+                                    value=None, step=0.05, format="%.4f",
+                                    placeholder="N/A", key="k_rate",
+                                    help="Diisi manual oleh RM sesuai penawaran fasilitas.")
+        tenor = st.number_input("Periode angsuran (tahun)", min_value=0.5, max_value=30.0,
+                                value=None, step=0.5, format="%.1f",
+                                placeholder="N/A", key="k_tenor")
+
+        st.markdown('<div class="ko-cap" style="margin-top:6px">Biaya (opsional)</div>',
+                    unsafe_allow_html=True)
+        prov_pct = st.number_input("Provisi (% dari plafon)", min_value=0.0, max_value=100.0,
+                                   value=None, step=0.05, format="%.4f",
+                                   placeholder="N/A", key="k_prov")
+        admin = parse_number(st.text_input(
+            "Biaya admin (flat)", value="", placeholder="N/A", key="k_admin"))
+
+    # --- require the essentials before computing ---
+    missing = []
+    if not code:
+        missing.append("nama produk")
+    if not nominal or nominal <= 0:
+        missing.append("nominal investasi")
+    if ltv_pct is None or ltv_pct <= 0:
+        missing.append("LTV")
+    if loan_rate is None:
+        missing.append("suku bunga kredit")
+    if tenor is None or tenor <= 0:
+        missing.append("periode angsuran")
+    if missing:
+        with right:
+            st.info("Lengkapi " + ", ".join(missing) + " untuk melihat hasil simulasi.")
+        return
+
+    prov = (prov_pct or 0) / 100
+    admin_val = admin or 0
+
+    try:
+        r = simulate_kredit(code, nominal, ltv_pct / 100, loan_rate / 100, tenor,
+                            prov, admin_val)
+    except SimError as exc:
+        with right:
+            st.info(str(exc))
+        return
+
+    cur = r["currency"]
+    with left:
+        card("Ringkasan fasilitas", [
+            ("Plafon kredit (Nominal × LTV)", money(r["plafon"], cur), None, False, True),
+            ("Pajak kupon", "0% (INDON/INDOIS)" if r["tax"] == 0 else "10% (obligasi IDR)"),
+            (f"Provisi ({pct(prov, 2)} × plafon)", money(r["provision"], cur)),
+            ("Biaya admin", money(r["admin_fee"], cur)),
+            ("Total biaya provisi & admin", money(r["total_fees"], cur), None, False, True),
+        ])
+
+    coupon_over_tenor = r["coupon_net_yr"] * r["tenor_years"]
+    il_diff = coupon_over_tenor - r["total_loan_interest"]
+
+    with right:
+        st.markdown('<div class="ko-cap">Kredit Lokal (overdraft) — bunga saja</div>',
+                    unsafe_allow_html=True)
+        big("Selisih carry / tahun", money(r["net_carry_yr"], cur),
+            (f"Kupon menutup bunga pinjaman — surplus {money(r['net_carry_month'], cur)}/bln"
+             if r["net_carry_yr"] >= 0
+             else f"Kupon belum menutup bunga — defisit {money(abs(r['net_carry_month']), cur)}/bln"),
+            tone_of(r["net_carry_yr"]))
+        card(None, [
+            ("Bunga investasi / th (nett)", money(r["coupon_net_yr"], cur), "gain"),
+            ("Bunga pinjaman / th (maks)", money(r["loan_interest_yr"], cur), "loss"),
+            ("Bunga pinjaman / bulan", money(r["loan_month"], cur), "loss", True),
+            ("Bunga pinjaman / hari", money(r["loan_day"], cur), "loss", True),
+        ])
+
+        st.markdown('<div class="ko-cap">Installment Loan (anuitas) — cicilan tetap</div>',
+                    unsafe_allow_html=True)
+        big(f"Selisih kupon − bunga ({r['tenor_years']:.1f} th)", money(il_diff, cur),
+            ("Total kupon menutup total bunga selama tenor"
+             if il_diff >= 0 else "Total kupon belum menutup total bunga selama tenor"),
+            tone_of(il_diff))
+        card(None, [
+            (f"Cicilan / bulan ({r['tenor_months']} bln)", money(r["annuity"], cur), None, False, True),
+            ("Total pembayaran s.d. lunas", money(r["total_repay"], cur)),
+            ("Total bunga (selama tenor)", money(r["total_loan_interest"], cur), "loss", True),
+            ("Total kupon nett (selama tenor)", money(coupon_over_tenor, cur), "gain", True),
+        ])
+
+    if not r["tenor_ok"]:
+        max_yr = r["max_tenor_months"] / 12
+        st.error(
+            f"⚠️ Periode angsuran {tenor:.1f} tahun melampaui batas. Fasilitas kredit harus "
+            f"berakhir paling lambat 1 bulan sebelum jatuh tempo obligasi "
+            f"({fmt_date(meta.maturity)}). Tenor maksimal ≈ {r['max_tenor_months']} bulan "
+            f"({max_yr:.1f} tahun)."
+        )
+
+    st.divider()
+    st.markdown('<div class="ko-cap">Gambar untuk dibagikan</div>', unsafe_allow_html=True)
+    export_section(
+        lambda: render_kredit_export(
+            r, code=code, prov_pct=prov, sim_title="SIMULASI KREDIT"),
+        "SIMULASI KREDIT", code, "k_export")
+
+
+def main():
+    st.set_page_config(page_title="KALKULATOR OBLIGASI 2.5.5", page_icon="🧮",
+                       layout="wide", initial_sidebar_state="collapsed")
+    st.markdown(CSS, unsafe_allow_html=True)
+    st.markdown(
+        '<div class="ko-head"><div class="ko-mark"></div><div>'
+        '<p class="ko-title">Kalkulator Obligasi</p>'
+        '<p class="ko-sub">Simulasi Beli, Jual, Switching, dan Kredit</p>'
+        "</div></div>",
+        unsafe_allow_html=True,
+    )
+
+    beli, jual, switching, kredit, harga = st.tabs(
+        ["Simulasi Beli", "Simulasi Jual", "Simulasi Switching", "Simulasi Kredit B2B", "Daftar Harga"])
+    with beli:
+        tab_beli()
+    with jual:
+        tab_jual()
+    with switching:
+        tab_switching()
+    with kredit:
+        tab_kredit()
+    with harga:
+        tab_harga()
+
+    with st.expander("Disclaimer"):
+        for text in DISCLAIMER:
+            st.markdown(f"- {text}")
+
+
+if __name__ == "__main__":
+    main()
