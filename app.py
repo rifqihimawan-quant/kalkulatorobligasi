@@ -13,13 +13,16 @@ Run locally:  streamlit run app.py
 
 from __future__ import annotations
 
-import csv
 import datetime as dt
+import hmac
 import io
 import json
 import math
 import textwrap
+import time
 import urllib.request
+import zipfile
+from xml.etree import ElementTree
 from dataclasses import dataclass
 
 import streamlit as st
@@ -2451,49 +2454,148 @@ def tab_switching():
 # nothing here changes the simulations.
 # ===========================================================================
 SHEET_ID = "1WdrDuqS-KY8iK70jsx-K7sMgHe8jH1fwZX_2Y4G7NNs"
-SHEET_GID = "853561345"
-SHEET_URL = (f"https://docs.google.com/spreadsheets/d/{SHEET_ID}"
-             f"/export?format=csv&gid={SHEET_GID}")
+# The whole workbook is downloaded (not the CSV view): filtered, sorted or hidden
+# rows are all still in the file.
+SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/export?format=xlsx"
+SHEET_TAB = "TABEL OBLIGASI"
 STALE_DAYS = 7
 PRICE_GROUPS = ["FR", "INDOIS", "INDON", "ORI", "PBS", "SR", "ST", "SBR"]
 
 
-def _sheet_date(text):
+# Columns are found by header text, so they may be moved or have others inserted.
+PRICE_HEADERS = {
+    "code": "productname", "currency": "currency", "maturity": "maturitydate",
+    "coupon": "couponrate", "buy": "buyprice", "sell": "sellprice",
+    "ytm": "yieldtomaturity", "updated": "lastupdate",
+}
+PRICE_REQUIRED = ("code", "maturity", "coupon", "buy", "sell")
+_XL = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def read_xlsx(blob):
+    """{tab name: list of rows, each {column letters: value}} using stored values."""
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        def xml(name):
+            return ElementTree.fromstring(z.read(name))
+
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            shared = ["".join(t.text or "" for t in si.iter(_XL + "t"))
+                      for si in xml("xl/sharedStrings.xml").findall(_XL + "si")]
+        targets = {r.get("Id"): r.get("Target")
+                   for r in xml("xl/_rels/workbook.xml.rels")}
+        tabs = {}
+        for sheet in xml("xl/workbook.xml").iter(_XL + "sheet"):
+            target = targets[sheet.get(_REL)].lstrip("/")
+            if not target.startswith("xl/"):
+                target = "xl/" + target
+            rows = []
+            for row_ in xml(target).iter(_XL + "row"):
+                cells = {}
+                for c in row_.findall(_XL + "c"):
+                    kind, v = c.get("t"), c.findtext(_XL + "v")
+                    if kind == "inlineStr":
+                        value = "".join(t.text or "" for t in c.iter(_XL + "t"))
+                    elif v is None or kind == "e":
+                        continue
+                    elif kind == "s":
+                        value = shared[int(v)]
+                    elif kind == "str":
+                        value = v
+                    else:
+                        value = float(v)
+                    cells[c.get("r").rstrip("0123456789")] = value
+                rows.append(cells)
+            tabs[sheet.get("name")] = rows
+        return tabs
+
+
+def _sheet_number(value):
+    if isinstance(value, float):
+        return value
     try:
-        return dt.datetime.strptime(text.strip(), "%d %b %Y").date()
+        return float(str(value).strip().replace("%", "").replace(",", "."))
     except ValueError:
         return None
 
 
-def parse_price_csv(text):
-    rows, started = [], False
-    for row_ in csv.reader(io.StringIO(text)):
-        cells = [c.strip() for c in row_]
-        if cells and cells[0] == "Product Name":
-            started = True
-            continue
-        if not started or len(cells) < 8 or cells[1] not in ("IDR", "USD"):
-            continue  # title rows, footnote and disclaimer
-        code, cur, mat, cpn, buy, sell, ytm, upd = cells[:8]
-        if code.startswith("USD"):
-            cur = "USD"  # the sheet formula labels USDFR0003 as IDR
-        rows.append({
-            "code": code, "currency": cur,
+def _sheet_date(value):
+    if isinstance(value, float):
+        return dt.date(1899, 12, 30) + dt.timedelta(days=int(value))
+    for fmt in ("%d %b %Y", "%d-%b-%Y", "%d/%m/%Y", "%Y-%m-%d", "%d %B %Y"):
+        try:
+            return dt.datetime.strptime(str(value).strip(), fmt).date()
+        except ValueError:
+            pass
+    return None
+
+
+def _find_header(rows):
+    for i, cells in enumerate(rows):
+        found = {}
+        for col, value in cells.items():
+            label = "".join(ch for ch in str(value).lower() if ch.isalnum())
+            for key, start in PRICE_HEADERS.items():
+                if label.startswith(start):
+                    found.setdefault(key, col)
+        if all(k in found for k in PRICE_REQUIRED):
+            return i, found
+    return None
+
+
+def parse_price_workbook(blob):
+    tabs = read_xlsx(blob)
+    # Preferred tab first; if it was renamed, any tab with the same headers.
+    names = sorted(tabs, key=lambda n: n.strip().upper() != SHEET_TAB)
+    for name in names:
+        header = _find_header(tabs[name])
+        if header:
+            break
+    else:
+        raise ValueError("Judul kolom harga tidak ditemukan di Google Sheets.")
+
+    start, cols = header
+    items = {}
+    for cells in tabs[name][start + 1:]:
+        raw = {k: cells.get(c, "") for k, c in cols.items()}
+        code = str(raw["code"]).strip()
+        maturity = _sheet_date(raw["maturity"])
+        buy, sell = _sheet_number(raw["buy"]), _sheet_number(raw["sell"])
+        if not code or maturity is None or (buy is None and sell is None):
+            continue  # blank line, footnote, disclaimer or broken row
+        cur = str(raw.get("currency", "")).strip().upper()
+        if code.startswith(("USD", "INDO")):
+            cur = "USD"
+        items[code] = {
+            "code": code, "currency": cur or "IDR",
             "group": next((g for g in PRICE_GROUPS if code.startswith(g)), "Lainnya"),
-            "maturity": _sheet_date(mat), "coupon": parse_number(cpn),
-            "buy": parse_number(buy), "sell": parse_number(sell),
-            "ytm": parse_number(ytm), "updated": _sheet_date(upd),
-        })
-    if not rows:
-        raise ValueError("Tabel harga tidak ditemukan. Pastikan sheet dibagikan "
-                         "sebagai 'Siapa saja yang memiliki link: Pelihat'.")
-    return rows
+            "maturity": maturity, "coupon": _sheet_number(raw["coupon"]),
+            "buy": buy, "sell": sell, "ytm": _sheet_number(raw.get("ytm", "")),
+            "updated": _sheet_date(raw.get("updated", "")),
+        }
+    if not items:
+        raise ValueError("Tabel harga kosong atau rumusnya sedang error.")
+    order = PRICE_GROUPS + ["Lainnya"]  # fixed order, however the sheet is sorted
+    return sorted(items.values(), key=lambda r: (order.index(r["group"]), r["code"]))
+
+
+@st.cache_resource
+def last_good_prices():
+    return {}
 
 
 @st.cache_data(ttl=600, show_spinner="Mengambil harga terbaru…")
 def load_prices():
-    with urllib.request.urlopen(SHEET_URL, timeout=10) as resp:
-        return parse_price_csv(resp.read().decode("utf-8-sig"))
+    with urllib.request.urlopen(SHEET_URL, timeout=30) as resp:
+        blob = resp.read()
+    if not blob.startswith(b"PK"):
+        raise ValueError("Sheet tidak bisa diakses. Pastikan dibagikan sebagai "
+                         "'Siapa saja yang memiliki link: Pelihat'.")
+    data = parse_price_workbook(blob)
+    stamp = dt.datetime.now(dt.timezone(dt.timedelta(hours=7)))
+    last_good_prices().update(data=data, stamp=stamp)
+    return data
 
 
 def price_status(item, today):
@@ -2622,15 +2724,75 @@ def render_price_pdf(rows, today):
     return buf.getvalue()
 
 
+# ---------------------------------------------------------------------------
+# PIN lock for the price list. The PIN lives in Streamlit Secrets
+# (HARGA_PIN = "......"), never in this file.
+# ---------------------------------------------------------------------------
+PIN_MAX_TRIES = 5
+PIN_LOCK_SECONDS = 300
+
+
+@st.cache_resource
+def pin_guard():
+    """Wrong-attempt counter shared by all sessions, so a refresh cannot reset it."""
+    return {"fails": 0, "locked_until": 0.0}
+
+
+def harga_unlocked():
+    try:
+        pin = str(st.secrets["HARGA_PIN"]).strip()
+    except Exception:  # noqa: BLE001 - no secrets file or no key
+        pin = ""
+    if not pin:
+        st.warning("Menu ini terkunci karena PIN belum diatur. "
+                   "Tambahkan HARGA_PIN di Streamlit Secrets.")
+        return False
+
+    if st.session_state.get("h_unlocked"):
+        if not st.button("🔒 Kunci menu", key="h_lock"):
+            return True
+        st.session_state["h_unlocked"] = False
+
+    with st.form("h_pin_form", clear_on_submit=True):
+        entry = st.text_input("Masukkan PIN", type="password", key="h_pin")
+        submitted = st.form_submit_button("Buka daftar harga")
+    if not submitted:
+        return False
+
+    guard = pin_guard()
+    wait = int(guard["locked_until"] - time.time())
+    if wait > 0:
+        st.error(f"Terlalu banyak percobaan. Coba lagi dalam {wait // 60 + 1} menit.")
+    elif hmac.compare_digest(entry.strip().encode(), pin.encode()):
+        guard["fails"] = 0
+        st.session_state["h_unlocked"] = True
+        st.rerun()
+    else:
+        guard["fails"] += 1
+        if guard["fails"] >= PIN_MAX_TRIES:
+            guard.update(fails=0, locked_until=time.time() + PIN_LOCK_SECONDS)
+            st.error("Terlalu banyak percobaan. Menu dikunci selama 5 menit.")
+        else:
+            st.error("PIN salah.")
+    return False
+
+
 def tab_harga():
     st.markdown('<div class="ko-cap">Indikasi harga obligasi</div>', unsafe_allow_html=True)
+    if not harga_unlocked():
+        return
     if st.button("Muat ulang harga", key="h_reload"):
         load_prices.clear()
     try:
         data = load_prices()
     except Exception as exc:  # noqa: BLE001 - surfaced to the user
-        st.error(f"Harga belum bisa dimuat: {exc}")
-        return
+        backup = last_good_prices()
+        if not backup:
+            st.error(f"Harga belum bisa dimuat: {exc}")
+            return
+        data = backup["data"]
+        st.warning(f"Gagal membaca Google Sheets ({exc}) Menampilkan harga tersimpan "
+                   f"per {backup['stamp']:%d-%b-%Y %H:%M} WIB.")
 
     a, b, c = st.columns([3, 4, 3])
     with a:
