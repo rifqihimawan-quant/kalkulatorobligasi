@@ -18,6 +18,7 @@ import hmac
 import io
 import json
 import math
+import re
 import textwrap
 import time
 import urllib.request
@@ -2202,6 +2203,73 @@ def export_section(png_factory, sim_label, seri, state_key):
 # ===========================================================================
 # Tabs
 # ===========================================================================
+# ---------------------------------------------------------------------------
+# "Sync Harga": fill a price input from the Daftar Harga sheet. The value stays
+# an ordinary input, so it can be overtyped. Requires the same PIN.
+# ---------------------------------------------------------------------------
+def sheet_code_key(code):
+    """Sheet spelling -> app spelling: drops -Callable, expands NNN to NEWNEWNEW."""
+    code = code.strip().upper().replace("-CALLABLE", "")
+    return re.sub(r"(?<=\d)N{3,}$", lambda m: "NEW" * len(m.group()), code)
+
+
+def sync_price(price_key, code_key, field):
+    """Button callback: runs before the inputs are drawn, so it may set them."""
+    code = st.session_state[code_key]
+    note_key = price_key + "_note"
+
+    def note(message, price=None):
+        st.session_state[note_key] = (code, price, message)
+
+    if not st.session_state.get("h_unlocked"):
+        note("🔒 Buka menu Daftar Harga dengan PIN terlebih dahulu.")
+        return
+    offline = ""
+    try:
+        data = load_prices()
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user
+        backup = last_good_prices()
+        if not backup:
+            note(f"Harga belum bisa dimuat: {exc}")
+            return
+        data = backup["data"]
+        offline = f" · data tersimpan {backup['stamp']:%d-%b %H:%M}"
+    item = next((r for r in data if sheet_code_key(r["code"]) == code), None)
+    if item is None or not item[field]:
+        note(f"Harga {code} tidak ada di daftar harga. Isi manual.")
+        return
+    # Guard against two different bonds sharing a name.
+    if abs((item["maturity"] - to_date(product_meta(code).maturity)).days) > 3:
+        note(f"Jatuh tempo {code} di sheet berbeda dengan aplikasi. Isi manual.")
+        return
+    price = float(item[field])
+    st.session_state[price_key] = price
+    updated = f"{item['updated']:%d-%b-%Y}" if item["updated"] else "tidak diketahui"
+    status = price_status(item, jakarta_today())
+    flag = "" if status == "Terkini" else f" · {status}"
+    note(f"Dari daftar harga: {price:.2f}% (data {updated}){flag}{offline}", price)
+
+
+def price_field(label, default, price_key, code_key, field):
+    """Price input with its Sync Harga button alongside."""
+    st.session_state.setdefault(price_key, default)
+    try:
+        box, button = st.columns([5, 2], vertical_alignment="bottom")
+    except TypeError:  # older Streamlit
+        box, button = st.columns([5, 2])
+    with box:
+        value = st.number_input(label, step=0.05, format="%.4f", key=price_key)
+    with button:
+        st.button("Sync Harga", key=price_key + "_sync", on_click=sync_price,
+                  args=(price_key, code_key, field), **FULL_WIDTH)
+    code, price, message = st.session_state.get(price_key + "_note", (None, None, ""))
+    # Hide the note once the bond changes or the price is overtyped.
+    if code == st.session_state[code_key] and (
+            price is None or (value is not None and abs(value - price) < 1e-9)):
+        st.caption(message)
+    return value
+
+
 def tab_beli():
     left, right = st.columns([5, 6], gap="large")
 
@@ -2220,8 +2288,7 @@ def tab_beli():
                                help="Tanggal setelmen inilah yang dipakai untuk menghitung "
                                     "kupon berjalan, YTM, dan seluruh proyeksi.")
         nominal = parse_number(money_input("Nilai nominal", "100.000.000", "b_nominal", cur_hint="Rp"))
-        price_in = st.number_input("Harga nasabah beli (%)", value=100.00, step=0.05,
-                                   format="%.4f", key="b_price")
+        price_in = price_field("Harga nasabah beli (%)", 100.00, "b_price", "b_code", "buy")
 
     try:
         r = simulate_beli(code, market, to_serial(settle), nominal,
@@ -2294,8 +2361,7 @@ def tab_jual():
         st.markdown('<div class="ko-cap">Saat nasabah jual</div>', unsafe_allow_html=True)
         sell_settle = st.date_input("Tanggal setelmen jual", dt.date.today(),
                                     min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="j_ss")
-        sell_price = st.number_input("Harga nasabah jual (%)", value=99.00, step=0.05,
-                                     format="%.4f", key="j_sp")
+        sell_price = price_field("Harga nasabah jual (%)", 99.00, "j_sp", "j_code", "sell")
 
     try:
         r = simulate_jual(code, to_serial(buy_settle), nominal, buy_price / 100,
@@ -2370,7 +2436,7 @@ def tab_switching():
         st.markdown('<div class="ko-cap">Produk 1 — jual</div>', unsafe_allow_html=True)
         ss1 = st.date_input("Setelmen jual Produk 1", dt.date.today(),
                             min_value=dt.date(2000, 1, 1), max_value=dt.date(2100, 1, 1), key="s_ss1")
-        sp1 = st.number_input("Harga jual Produk 1 (%)", value=99.00, step=0.05, format="%.4f", key="s_sp1")
+        sp1 = price_field("Harga jual Produk 1 (%)", 99.00, "s_sp1", "s_c1", "sell")
 
         st.markdown('<div class="ko-cap">Produk 2 — beli</div>', unsafe_allow_html=True)
         code2 = st.selectbox("Kode obligasi Produk 2", PRODUCT_CODES,
@@ -2384,7 +2450,7 @@ def tab_switching():
                            help="Boleh disamakan dengan jatuh tempo Produk 1 agar kedua pilihan "
                                 "dibandingkan dalam rentang waktu yang sama.")
         nom2 = parse_number(money_input("Nilai nominal Produk 2", "200.000.000", "s_n2"))
-        p2 = st.number_input("Harga beli Produk 2 (%)", value=99.50, step=0.05, format="%.4f", key="s_p2")
+        p2 = price_field("Harga beli Produk 2 (%)", 99.50, "s_p2", "s_c2", "buy")
 
     try:
         r = simulate_switching(code1, to_serial(bs1), nom1, bp1 / 100, to_serial(ss1), sp1 / 100,
