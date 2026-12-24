@@ -2205,7 +2205,7 @@ def export_section(png_factory, sim_label, seri, state_key):
 # ===========================================================================
 # ---------------------------------------------------------------------------
 # "Sync Harga": fill a price input from the Daftar Harga sheet. The value stays
-# an ordinary input, so it can be overtyped. Requires the same PIN.
+# an ordinary input, so it can be overtyped. Open to all users (no PIN).
 # ---------------------------------------------------------------------------
 def sheet_code_key(code):
     """Sheet spelling -> app spelling: drops -Callable, expands NNN to NEWNEWNEW."""
@@ -2221,9 +2221,6 @@ def sync_price(price_key, code_key, field):
     def note(message, price=None):
         st.session_state[note_key] = (code, price, message)
 
-    if not st.session_state.get("h_unlocked"):
-        note("🔒 Buka menu Daftar Harga dengan PIN terlebih dahulu.")
-        return
     offline = ""
     try:
         data = load_prices()
